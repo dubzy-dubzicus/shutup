@@ -280,6 +280,12 @@ function renderRoom(data) {
             <span class="pill">${fmtNum(subrooms.length)} subroom${subrooms.length === 1 ? "" : "s"}</span>
             <span class="pill">${fmtNum(saves.length)} save${saves.length === 1 ? "" : "s"}</span>
           </div>
+          <div class="save-actions" style="margin-top:12px;">
+            <a class="download-btn secondary" href="https://recroom.network/room/${encodeURIComponent(room.name || "")}" target="_blank" rel="noopener noreferrer">Open recroom.network</a>
+            <button class="ghost-btn" type="button" id="loadRoomImages">Load room images</button>
+            <button class="ghost-btn" type="button" id="downloadRoomImages" disabled>Download all images</button>
+            <span class="status-line warn" id="roomImagesStatus"></span>
+          </div>
           ${tags.length ? `<div class="pills" style="margin-top:10px">${tags.slice(0, 10).map((t) => `<span class="pill good">${esc(t.tag || t)}</span>`).join("")}</div>` : ""}
         </div>
       </div>
@@ -293,6 +299,11 @@ function renderRoom(data) {
           const sub = subroomById.get(String(s.subroom_id));
           return saveCardHtml(s, sub?.name, currentSaveIds.has(String(s.id)));
         }).join("")}</div>` : `<div class="empty-state"><p>No room save files were found for this room.</p></div>`}
+      </section>
+
+      <section class="section" id="roomImagesSection">
+        <div class="section-head"><h3>RecRoom.network images</h3><span class="muted" id="roomImagesMeta">Not loaded</span></div>
+        <div id="roomImagesList" class="empty-state"><p>Load images from this room’s recroom.network page.</p></div>
       </section>
 
       <section class="section">
@@ -316,6 +327,11 @@ function renderRoom(data) {
       await renderBuildCompatibility();
     });
   });
+
+  const loadImagesBtn = detailEl.querySelector('#loadRoomImages');
+  const downloadImagesBtn = detailEl.querySelector('#downloadRoomImages');
+  if (loadImagesBtn) loadImagesBtn.addEventListener('click', () => loadRoomImages(room, { autoDownload: false }));
+  if (downloadImagesBtn) downloadImagesBtn.addEventListener('click', () => loadRoomImages(room, { autoDownload: true }));
 
   if (sortedSaves.length) {
     const keys = sortedSaves.map((s) => s.data_blob_key).filter(Boolean);
@@ -350,6 +366,60 @@ function renderRoom(data) {
       const pills = $("#archivePills", detailEl);
       if (pills) pills.innerHTML = state.archives.map(a => `<a class="pill" href="${esc(a.viewUrl)}" target="_blank" rel="noopener noreferrer">${esc(a.item.replace("recroom-cdn-room-files-", "archive "))}</a>`).join("");
     }).catch(() => {});
+  }
+}
+
+async function loadRoomImages(room, { autoDownload = false } = {}) {
+  const status = detailEl.querySelector('#roomImagesStatus');
+  const meta = detailEl.querySelector('#roomImagesMeta');
+  const list = detailEl.querySelector('#roomImagesList');
+  const dlBtn = detailEl.querySelector('#downloadRoomImages');
+  if (!room?.name || !list) return;
+  if (status) { status.className = 'status-line warn'; status.textContent = autoDownload ? 'Loading and downloading images...' : 'Loading images...'; }
+  if (meta) meta.textContent = 'Loading...';
+  list.className = 'loading';
+  list.innerHTML = '<div class="spinner"></div><div>Fetching recroom.network page images...</div>';
+  try {
+    const data = await getJson(`/api/room-images?name=${encodeURIComponent(room.name)}`);
+    const images = data.images || [];
+    if (meta) meta.textContent = `${images.length} image${images.length === 1 ? '' : 's'} found`;
+    if (dlBtn) dlBtn.disabled = images.length === 0;
+    if (!images.length) {
+      list.className = 'empty-state';
+      list.innerHTML = `<p>${esc(data.error || 'No images found on the recroom.network page for this room.')}</p>`;
+      if (status) { status.className = data.error ? 'status-line bad' : 'status-line warn'; status.textContent = data.error || 'No images found.'; }
+      return;
+    }
+    list.className = '';
+    list.innerHTML = `
+      <div class="pills" style="margin-bottom:12px;"><a class="pill" href="${esc(data.pageUrl)}" target="_blank" rel="noopener noreferrer">${esc(data.pageUrl)}</a></div>
+      <div class="image-grid">${images.map((url, i) => {
+        const proxied = `/api/room-image-proxy?url=${encodeURIComponent(url)}&name=${encodeURIComponent((room.name || 'room') + '-' + String(i + 1))}`;
+        return `<a class="image-card" href="${esc(proxied)}" target="_blank" rel="noopener noreferrer" title="Download image ${i + 1}"><img src="${esc(url)}" alt="${esc(room.name || 'Room')} image ${i + 1}" loading="lazy" onerror="this.style.opacity='.25'"><span class="mono">${i + 1}</span></a>`;
+      }).join('')}</div>`;
+    if (status) { status.className = 'status-line good'; status.textContent = `Found ${images.length} image(s).`; }
+
+    if (autoDownload) {
+      // Browser downloads: trigger sequentially to reduce popup-blocking issues.
+      for (let i = 0; i < images.length; i++) {
+        const url = images[i];
+        const a = document.createElement('a');
+        a.href = `/api/room-image-proxy?url=${encodeURIComponent(url)}&name=${encodeURIComponent((room.name || 'room') + '-' + String(i + 1))}`;
+        a.download = '';
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (status) { status.className = 'status-line good'; status.textContent = `Triggered ${images.length} image download(s).`; }
+    }
+  } catch (err) {
+    if (meta) meta.textContent = 'Failed';
+    if (dlBtn) dlBtn.disabled = true;
+    list.className = 'error-box';
+    list.textContent = err.message || 'Failed to load images.';
+    if (status) { status.className = 'status-line bad'; status.textContent = err.message || 'Failed to load images.'; }
   }
 }
 

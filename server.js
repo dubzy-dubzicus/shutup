@@ -9,6 +9,7 @@ const PORT = Number(process.env.PORT || 2026);
 const RECFLARE_BASE = "https://lookup.recflare.dev";
 const RECAGAIN_DATA_URL = "https://archive.recagain.site/__data.json";
 const RECAGAIN_BASE = "https://archive.recagain.site";
+const RR_NETWORK_BASE = "https://recroom.network";
 
 const ARCHIVES = [
   "https://ia800904.us.archive.org/view_archive.php?archive=/13/items/recroom-cdn-room-files-1788915092376000/recroom-cdn-room-files-1788915092376000.zip",
@@ -50,6 +51,9 @@ const cacheTimes = new Map();
 
 let buildsCache = { at: 0, builds: [] };
 const BUILDS_CACHE_TTL_MS = 1000 * 60 * 30;
+
+const roomImagesCache = new Map(); // name -> { at, data }
+const ROOM_IMAGES_CACHE_TTL_MS = 1000 * 60 * 30;
 
 function json(res, status, data) {
   const body = JSON.stringify(data);
@@ -223,6 +227,91 @@ async function handleBuilds(reqUrl, res) {
   }
 }
 
+function extractRecNetImages(html) {
+  const urls = new Set();
+  const re = /https:\/\/(?:img\.recroom\.network|img\.rec\.net|cdn\.rec\.net)\/[^"'\\s<>\\)]+/gi;
+  for (const m of html.matchAll(re)) {
+    let u = m[0].replace(/&amp;/g, "&");
+    if (!u.startsWith("http")) continue;
+    urls.add(u);
+  }
+  return [...urls];
+}
+
+async function fetchRoomNetworkImages(roomName) {
+  const name = String(roomName || "").trim();
+  if (!name) return { roomName: name, pageUrl: null, images: [], error: "Missing room name" };
+  const cacheKey = name.toLowerCase();
+  const now = Date.now();
+  const cached = roomImagesCache.get(cacheKey);
+  if (cached && now - cached.at < ROOM_IMAGES_CACHE_TTL_MS) return cached.data;
+
+  const slug = encodeURIComponent(name);
+  const pageUrl = `${RR_NETWORK_BASE}/room/${slug}`;
+  try {
+    const r = await fetch(pageUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      redirect: "follow",
+    });
+    const html = await r.text();
+    if (!r.ok) {
+      const data = { roomName: name, pageUrl, images: [], error: `recroom.network returned ${r.status}` };
+      roomImagesCache.set(cacheKey, { at: now, data });
+      return data;
+    }
+    // Filter obvious non-room assets (logos/icons) lightly; keep img.recroom.network/rec.net CDN images.
+    const images = extractRecNetImages(html).filter((u) => !/logo|favicon|icon/i.test(u));
+    const data = { roomName: name, pageUrl, images, count: images.length };
+    roomImagesCache.set(cacheKey, { at: now, data });
+    return data;
+  } catch (err) {
+    const data = { roomName: name, pageUrl, images: [], error: err.message || "Failed to fetch recroom.network page" };
+    roomImagesCache.set(cacheKey, { at: now, data });
+    return data;
+  }
+}
+
+async function handleRoomImages(reqUrl, res) {
+  const name = (reqUrl.searchParams.get("name") || "").trim();
+  if (!name) return json(res, 400, { error: "Missing name parameter" });
+  const data = await fetchRoomNetworkImages(name);
+  json(res, 200, data);
+}
+
+async function handleRoomImageProxy(reqUrl, res) {
+  const url = (reqUrl.searchParams.get("url") || "").trim();
+  if (!/^https:\/\/(img\.recroom\.network|img\.rec\.net|cdn\.rec\.net)\//i.test(url)) {
+    return text(res, 400, "Invalid or disallowed image URL");
+  }
+  try {
+    const r = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "image/*,*/*;q=0.8",
+      },
+      redirect: "follow",
+    });
+    if (!r.ok) return text(res, r.status, `Failed to fetch image: ${r.status}`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    const contentType = r.headers.get("content-type") || "application/octet-stream";
+    const name = (reqUrl.searchParams.get("name") || "room-image").replace(/[^a-z0-9._-]+/gi, "_");
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Length": buf.length,
+      "Cache-Control": "public, max-age=3600",
+      "Content-Disposition": `attachment; filename="${name}"`,
+      "Access-Control-Allow-Origin": "*",
+    });
+    res.end(buf);
+  } catch (err) {
+    text(res, 502, err.message || "Image proxy failed");
+  }
+}
+
 async function handlePopularCompatible(reqUrl, res) {
   const saveCreatedAt = reqUrl.searchParams.get("saveCreatedAt") || "";
   const q = (reqUrl.searchParams.get("q") || "").trim();
@@ -336,6 +425,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/api/builds") return handleBuilds(reqUrl, res);
     if (pathname === "/api/builds/compatible") return handleBuildCompatibility(reqUrl, res);
     if (pathname === "/api/rooms/compatible-popular") return handlePopularCompatible(reqUrl, res);
+    if (pathname === "/api/room-images") return handleRoomImages(reqUrl, res);
+    if (pathname === "/api/room-image-proxy") return handleRoomImageProxy(reqUrl, res);
     if (pathname === "/download") return handleDownload(reqUrl, res);
 
     if (req.method !== "GET") return text(res, 405, "Method not allowed");
