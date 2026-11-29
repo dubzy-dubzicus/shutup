@@ -10,23 +10,24 @@ A web app for looking up Rec Room rooms by name, identifying their archived `.ro
 
 ## Features
 
-- **Room name search** – search Rec Room rooms by name and view matching results.
+- **Room name search** – search Rec Room rooms by name and view matching results, newest first.
+- **Creation-date finder** – optionally pick a date to show only rooms created on or before that day. With no date, results are limited to rooms created from 2016 onward. The same cutoff hides room saves created after the selected date.
 - **Room identification** – inspect room metadata, subrooms, and save records.
 - **Archive file identification** — resolve each save `data_blob_key` to the Internet Archive zip that contains the `.room` file.
 - **Instant download** — download the identified `.room` file directly through the site’s download endpoint, which redirects to the Internet Archive file URL.
 - **Archive transparency** — shows the matched archive listing and direct download URL for each located file.
-- **Build compatibility check** — pick a Rec Room build from `archive.recagain.site` and check whether a room save is likely importable (heuristic: save created on/before build date).
-- **Popular compatible rooms** — for the selected build, shows popular rooms with a latest save likely compatible with that build.
 
 ## How it works
 
-1. **Search/metadata lookup**  
-   The server proxies room search and room detail requests to [Recflare Room Lookup](https://lookup.recflare.dev):
-   - `/api/search?by=name&q=...`
+1. **Search and date filtering**  
+   The server proxies room search requests to [Recflare Room Lookup](https://lookup.recflare.dev), then filters the returned rooms by their `created_at` value:
+   - `/api/search?by=name&q=...&date=YYYY-MM-DD`
    - `/api/rooms/:id`
 
+   Results are sorted newest first. With a date, only rooms created on or before that day are shown. With no date, only rooms created from 2016 onward are shown. Rooms with a missing or invalid creation date are excluded.
+
 2. **Save file identification**  
-   Room detail responses include save records with `data_blob_key` values (e.g. `*.room`). These keys are treated as the archived room data filenames.
+   Room detail responses include save records with `data_blob_key` values (e.g. `*.room`). These keys are treated as the archived room data filenames. When a date is selected, saves created after that day are not shown.
 
 3. **Archive resolution**  
    The server checks each key against the 16 configured Internet Archive `recroom-cdn-room-files-*` zip archives. When found, it returns:
@@ -102,13 +103,12 @@ $env:PORT=3000; npm start
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/search?by=name&q=<query>` | Proxy room search to Recflare. |
+| `GET /api/search?by=name&q=<query>&date=<YYYY-MM-DD>` | Proxy room search to Recflare and filter results by room creation date. `date` is optional. |
 | `GET /api/rooms/:id` | Proxy room details to Recflare. |
 | `GET /api/locate?keys=<k1,k2,...>` | Locate `.room` keys in configured IA archives. |
 | `GET /api/archives` | Return configured archive sources. |
-| `GET /api/builds?q=<query>&limit=<n>` | List Rec Room builds from archive.recagain.site. |
-| `GET /api/builds/compatible?saveCreatedAt=<iso>&limit=<n>` | List builds likely compatible with a save date. |
-| `GET /api/rooms/compatible-popular?saveCreatedAt=<iso>&q=<query>&limit=<n>` | Find popular rooms with a save likely compatible with a build date. |
+| `GET /api/room-images?name=<room name>` | Scrape recroom.network for room image URLs. |
+| `GET /api/room-image-proxy?url=<image url>&name=<filename>` | Proxy an allowed Rec Room CDN image as a download. |
 | `GET /download?key=<file.room>` | Resolve and redirect to the direct IA download URL. |
 
 ## Deployment

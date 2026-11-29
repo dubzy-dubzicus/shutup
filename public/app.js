@@ -7,16 +7,12 @@ const form = $("#searchForm");
 const qInput = $("#q");
 const searchBtn = $("#searchBtn");
 const template = $("#resultTemplate");
-const buildSearch = $("#buildSearch");
-const buildSelect = $("#buildSelect");
-const buildRefresh = $("#buildRefresh");
-const buildMeta = $("#buildMeta");
-const buildLink = $("#buildLink");
-const buildCompat = $("#buildCompat");
-const buildHint = $("#buildHint");
+const dateInput = $("#date");
+const clearDateBtn = $("#clearDate");
 
 const IMG_BASE = "https://img.rec.net/";
-const state = { q: "", roomId: null, results: [], archives: [], builds: [], buildDate: "", selectedSave: null, selectedRoom: null };
+const MIN_ROOM_DATE_MS = Date.parse("2016-01-01T00:00:00Z");
+const state = { q: "", date: "", roomId: null, results: [], archives: [] };
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,6 +27,12 @@ function fmtDate(v) {
 function fmtNum(n) {
   const x = Number(n);
   return Number.isFinite(x) ? x.toLocaleString() : "—";
+}
+
+function fmtDateOnly(raw) {
+  if (!raw) return "";
+  const d = new Date(`${raw}T12:00:00Z`);
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" });
 }
 
 function setLoading(el, msg = "Loading...") {
@@ -52,17 +54,25 @@ function readUrl() {
   const p = new URLSearchParams(location.search);
   state.q = (p.get("q") || "").trim();
   state.roomId = p.get("room") || null;
-  state.buildDate = p.get("build") || "";
+  state.date = p.get("date") || "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(state.date)) state.date = "";
   qInput.value = state.q;
+  dateInput.value = state.date;
 }
 
 function writeUrl(push = false) {
   const p = new URLSearchParams();
   if (state.q) p.set("q", state.q);
   if (state.roomId) p.set("room", state.roomId);
-  if (state.buildDate) p.set("build", state.buildDate);
+  if (state.date) p.set("date", state.date);
   const url = p.toString() ? `/?${p}` : "/";
   (push ? history.pushState : history.replaceState).call(history, {}, "", url);
+}
+
+function searchUrl() {
+  const p = new URLSearchParams({ by: "name", q: state.q });
+  if (state.date) p.set("date", state.date);
+  return `/api/search?${p}`;
 }
 
 function resultStats(room) {
@@ -78,7 +88,12 @@ function resultStats(room) {
 function renderResults(data) {
   const rooms = data.results || [];
   state.results = rooms;
-  resultsMeta.textContent = rooms.length ? `${fmtNum(data.count ?? rooms.length)} room${rooms.length === 1 ? "" : "s"} found` : "No rooms found";
+  const filter = data.filter || {};
+  const rangeLabel = filter.before ? `created through ${fmtDateOnly(filter.before)}` : "created 2016+";
+  const count = data.count ?? rooms.length;
+  resultsMeta.textContent = rooms.length
+    ? `${fmtNum(count)} room${count === 1 ? "" : "s"} · ${rangeLabel}`
+    : `No rooms · ${rangeLabel}`;
 
   if (!rooms.length) {
     resultsEl.innerHTML = `
@@ -124,7 +139,10 @@ function renderResults(data) {
 
 async function doSearch(push = false) {
   const q = qInput.value.trim();
+  const date = dateInput.value.trim();
   state.q = q;
+  state.date = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
+  dateInput.value = state.date;
   state.roomId = null;
   writeUrl(push);
 
@@ -142,7 +160,7 @@ async function doSearch(push = false) {
   detailEl.innerHTML = `<div class="empty-state"><div class="empty-icon">↓</div><p>Room details and download links will appear here.</p></div>`;
 
   try {
-    const data = await getJson(`/api/search?by=name&q=${encodeURIComponent(q)}`);
+    const data = await getJson(searchUrl());
     renderResults(data);
   } catch (err) {
     resultsMeta.textContent = "Search failed";
@@ -176,7 +194,6 @@ function saveCardHtml(save, subroomName, isCurrent) {
       <div class="save-actions">
         <a class="download-btn unavailable" data-download href="/download?key=${encodeURIComponent(key)}" rel="noopener">Download .room</a>
         <a class="download-btn secondary unavailable" data-direct href="#" target="_blank" rel="noopener noreferrer">Direct archive link</a>
-        <button class="ghost-btn" type="button" data-check-build ${!state.buildDate ? "disabled" : ""}>Check build compatibility</button>
         <span class="status-line warn" data-status>Locating file in configured archives...</span>
       </div>
       <div class="archive-ref" data-archive-ref hidden></div>
@@ -240,12 +257,17 @@ function renderRoom(data) {
   const saves = data.saves || [];
   const tags = data.tags || [];
   const subroomById = new Map(subrooms.map((s) => [String(s.id), s]));
+  const cutoffMs = state.date ? Date.parse(`${state.date}T23:59:59.999Z`) : Infinity;
+  const savesInRange = saves.filter((s) => {
+    const created = Date.parse(s?.created_at);
+    return Number.isFinite(created) && created >= MIN_ROOM_DATE_MS && created <= cutoffMs;
+  });
 
   // Determine current save ids from subrooms
   const currentSaveIds = new Set(subrooms.map((s) => String(s.current_save_id)).filter((v) => v && v !== "null" && v !== "undefined"));
 
   // Sort saves: current first, then newest
-  const sortedSaves = [...saves].sort((a, b) => {
+  const sortedSaves = [...savesInRange].sort((a, b) => {
     const ac = currentSaveIds.has(String(a.id)) ? 1 : 0;
     const bc = currentSaveIds.has(String(b.id)) ? 1 : 0;
     if (ac !== bc) return bc - ac;
@@ -253,14 +275,6 @@ function renderRoom(data) {
   });
 
   const stats = room.stats || {};
-  state.selectedRoom = room;
-  state.selectedSave = sortedSaves[0] ? {
-    id: sortedSaves[0].id,
-    key: sortedSaves[0].data_blob_key,
-    created_at: sortedSaves[0].created_at,
-    subroom: subroomById.get(String(sortedSaves[0].subroom_id))?.name || "",
-    isCurrent: currentSaveIds.has(String(sortedSaves[0].id)),
-  } : null;
   detailMeta.textContent = `Room #${room.id ?? "?"}`;
   const imgSrc = room.image_filename ? IMG_BASE + room.image_filename : "";
 
@@ -278,7 +292,7 @@ function renderRoom(data) {
             <span class="pill">${fmtNum(stats.CheerCount)} cheers</span>
             <span class="pill">${fmtNum(stats.FavoriteCount)} favorites</span>
             <span class="pill">${fmtNum(subrooms.length)} subroom${subrooms.length === 1 ? "" : "s"}</span>
-            <span class="pill">${fmtNum(saves.length)} save${saves.length === 1 ? "" : "s"}</span>
+            <span class="pill">${fmtNum(savesInRange.length)} save${savesInRange.length === 1 ? "" : "s"}</span>
           </div>
           <div class="save-actions" style="margin-top:12px;">
             <a class="download-btn secondary" href="https://recroom.network/room/${encodeURIComponent(room.name || "")}" target="_blank" rel="noopener noreferrer">Open recroom.network</a>
@@ -293,12 +307,14 @@ function renderRoom(data) {
       <section class="section">
         <div class="section-head">
           <h3>Room files / saves</h3>
-          <div class="muted">${sortedSaves.length ? "Identifying archive sources..." : "No saves found"}</div>
+          <div class="muted">${sortedSaves.length
+            ? (state.date ? `Identifying saves through ${fmtDateOnly(state.date)}...` : "Identifying archive sources...")
+            : (state.date ? `No saves found on or before ${fmtDateOnly(state.date)}` : "No saves found")}</div>
         </div>
         ${sortedSaves.length ? `<div class="save-list">${sortedSaves.map((s) => {
           const sub = subroomById.get(String(s.subroom_id));
           return saveCardHtml(s, sub?.name, currentSaveIds.has(String(s.id)));
-        }).join("")}</div>` : `<div class="empty-state"><p>No room save files were found for this room.</p></div>`}
+        }).join("")}</div>` : `<div class="empty-state"><p>${state.date ? `No room save files from 2016 through ${fmtDateOnly(state.date)} were found for this room.` : "No room save files were found for this room."}</p></div>`}
       </section>
 
       <section class="section" id="roomImagesSection">
@@ -312,21 +328,6 @@ function renderRoom(data) {
         <div class="pills" id="archivePills">${(state.archives.length ? state.archives : []).map(a => `<a class="pill" href="${esc(a.viewUrl)}" target="_blank" rel="noopener noreferrer">${esc(a.item.replace("recroom-cdn-room-files-", "archive "))}</a>`).join("") || `<span class="muted">Loading archive list...</span>`}</div>
       </section>
     </div>`;
-
-  detailEl.querySelectorAll('[data-check-build]').forEach((btn) => {
-    btn.addEventListener('click', async (e) => {
-      const card = e.currentTarget.closest('.save-card');
-      if (!card) return;
-      state.selectedSave = {
-        id: card.dataset.saveId,
-        key: card.dataset.key,
-        created_at: card.dataset.created,
-        subroom: card.dataset.subroom || '',
-        isCurrent: card.classList.contains('current'),
-      };
-      await renderBuildCompatibility();
-    });
-  });
 
   const loadImagesBtn = detailEl.querySelector('#loadRoomImages');
   const downloadImagesBtn = detailEl.querySelector('#downloadRoomImages');
@@ -356,8 +357,6 @@ function renderRoom(data) {
       }
     });
   }
-
-  if (state.selectedSave && state.buildDate) renderBuildCompatibility();
 
   // Ensure archive list loaded
   if (!state.archives.length) {
@@ -440,119 +439,12 @@ form.addEventListener("submit", (e) => {
   doSearch(true);
 });
 
-buildSearch.addEventListener('input', renderBuildOptions);
-buildSelect.addEventListener('change', () => onBuildChange(true));
-buildRefresh.addEventListener('click', () => loadBuilds());
-
-async function loadBuilds() {
-  buildMeta.textContent = 'Loading builds...';
-  buildSelect.innerHTML = '<option value="">Loading builds...</option>';
-  try {
-    const data = await getJson('/api/builds?limit=1000');
-    state.builds = data.builds || [];
-    renderBuildOptions();
-    if (state.buildDate) {
-      buildSelect.value = state.buildDate;
-      onBuildChange(false);
-    } else if (state.builds[0]) {
-      state.buildDate = state.builds[0].buildDate;
-      buildSelect.value = state.buildDate;
-      onBuildChange(false);
-    }
-  } catch (err) {
-    buildMeta.textContent = 'Failed to load builds';
-    buildSelect.innerHTML = `<option value="">Failed to load builds</option>`;
-    buildCompat.innerHTML = `<div class="error-box">${esc(err.message || 'Failed to load builds')}</div>`;
-  }
-}
-
-function renderBuildOptions() {
-  const q = (buildSearch.value || '').trim().toLowerCase();
-  const builds = state.builds.filter((b) => !q || b.buildDate.toLowerCase().includes(q) || (b.updateName || '').toLowerCase().includes(q) || String(b.buildId || '').includes(q));
-  buildSelect.innerHTML = builds.map((b) => `<option value="${esc(b.buildDate)}">${esc(b.buildDate)} — ${esc(b.updateName || 'No title')}${b.buildId ? ` (#${esc(b.buildId)})` : ''}</option>`).join('') || '<option value="">No builds match</option>';
-  buildMeta.textContent = `${builds.length} build${builds.length === 1 ? '' : 's'} shown`;
-  if (state.buildDate && builds.some(b => b.buildDate === state.buildDate)) buildSelect.value = state.buildDate;
-}
-
-function selectedBuild() {
-  return state.builds.find((b) => b.buildDate === state.buildDate) || null;
-}
-
-function onBuildChange(push = true) {
-  state.buildDate = buildSelect.value || '';
-  const b = selectedBuild();
-  if (b) {
-    buildLink.href = b.pageUrl;
-    buildLink.classList.remove('unavailable');
-    buildHint.textContent = `Selected build ${b.buildDate}${b.updateName ? ` — ${b.updateName}` : ''}. Compatibility is heuristic: saves created on or before this build date are considered likely importable.`;
-  } else {
-    buildLink.href = '#';
-    buildLink.classList.add('unavailable');
-  }
-  detailEl.querySelectorAll('[data-check-build]').forEach((btn) => { btn.disabled = !state.buildDate; });
-  writeUrl(push);
-  if (state.selectedSave && state.buildDate) renderBuildCompatibility();
-}
-
-async function renderBuildCompatibility() {
-  const b = selectedBuild();
-  const save = state.selectedSave;
-  const room = state.selectedRoom;
-  if (!b || !save?.created_at) {
-    buildCompat.innerHTML = `<div class="empty-state" style="padding:20px;"><p>Select a build and a room save to check compatibility.</p></div>`;
-    return;
-  }
-
-  const saveTime = Date.parse(save.created_at);
-  const buildTime = Date.parse(b.buildDate);
-  const compatible = Number.isFinite(saveTime) && Number.isFinite(buildTime) && buildTime >= saveTime;
-  const statusClass = compatible ? 'good' : 'bad';
-  const statusText = compatible
-    ? 'Likely importable (build was released at or after the save was created).'
-    : 'Likely incompatible / risky (build was released before this save was created).';
-
-  buildCompat.innerHTML = `
-    <div class="section" style="margin:0;">
-      <div class="section-head"><h3>Compatibility check</h3><span class="badge ${compatible ? 'found' : 'missing'}">${compatible ? 'Likely compatible' : 'Likely incompatible'}</span></div>
-      <dl class="kv">
-        <dt>Build</dt><dd><a href="${esc(b.pageUrl)}" target="_blank" rel="noopener noreferrer">${esc(b.buildDate)}</a>${b.updateName ? ` — ${esc(b.updateName)}` : ''}</dd>
-        <dt>Room</dt><dd>${esc(room?.name || 'Selected room')} ${room?.id ? `<span class="mono">#${esc(room.id)}</span>` : ''}</dd>
-        <dt>Save</dt><dd><span class="mono">${esc(save.key || save.id || 'unknown')}</span>${save.subroom ? ` (${esc(save.subroom)})` : ''}</dd>
-        <dt>Save created</dt><dd>${esc(fmtDate(save.created_at))}</dd>
-        <dt>Result</dt><dd class="status-line ${statusClass}">${esc(statusText)}</dd>
-      </dl>
-      <p class="muted" style="margin:14px 0 0; font-size:.84rem;">This is a heuristic check based on build/save dates. It helps avoid obvious version mismatch, but it cannot guarantee zero in-game errors for every room.</p>
-    </div>
-    <div class="section" style="margin-top:14px;"><div class="section-head"><h3>Popular rooms likely importable into this build</h3><span class="muted" id="compatPopularMeta">Loading...</span></div><div id="compatPopularList" class="loading"><div class="spinner"></div><div>Finding popular compatible rooms...</div></div></div>`;
-
-  const list = $('#compatPopularList', buildCompat);
-  const meta = $('#compatPopularMeta', buildCompat);
-  try {
-    const q = room?.name || state.q || 'a';
-    const data = await getJson(`/api/rooms/compatible-popular?saveCreatedAt=${encodeURIComponent(b.buildDate)}&q=${encodeURIComponent(q)}&limit=12`);
-    const rooms = data.rooms || [];
-    if (meta) meta.textContent = `${rooms.length} room${rooms.length === 1 ? '' : 's'}`;
-    if (!rooms.length) {
-      list.className = 'empty-state';
-      list.innerHTML = '<p>No popular compatible rooms found for this query.</p>';
-      return;
-    }
-    list.className = 'save-list';
-    list.innerHTML = rooms.map((r) => `
-      <article class="save-card">
-        <div class="save-top"><div class="save-name">${esc(r.name || 'Unnamed room')}</div><span class="badge found">${fmtNum(r.stats?.VisitCount || 0)} visits</span></div>
-        <dl class="kv">
-          <dt>Room</dt><dd><a href="/?q=${encodeURIComponent(r.name || '')}&room=${encodeURIComponent(r.id)}${state.buildDate ? `&build=${encodeURIComponent(state.buildDate)}` : ''}">#${esc(r.id)} ${esc(r.name || '')}</a></dd>
-          <dt>Latest compatible save</dt><dd class="mono">${esc(r.selectedSave?.data_blob_key || '')}</dd>
-          <dt>Save created</dt><dd>${esc(fmtDate(r.selectedSave?.created_at))}</dd>
-        </dl>
-      </article>`).join('');
-  } catch (err) {
-    if (meta) meta.textContent = 'Failed';
-    list.className = 'error-box';
-    list.textContent = err.message || 'Failed to load compatible rooms.';
-  }
-}
+clearDateBtn.addEventListener('click', () => {
+  dateInput.value = '';
+  state.date = '';
+  writeUrl(false);
+  if (qInput.value.trim()) doSearch(false);
+});
 
 window.addEventListener("popstate", () => {
   readUrl();
@@ -560,13 +452,11 @@ window.addEventListener("popstate", () => {
 });
 
 async function boot() {
-  await loadBuilds();
-
   if (state.q) {
     searchBtn.disabled = true;
     setLoading(resultsEl, "Searching rooms...");
     try {
-      const data = await getJson(`/api/search?by=name&q=${encodeURIComponent(state.q)}`);
+      const data = await getJson(searchUrl());
       renderResults(data);
       if (state.roomId) {
         await loadRoom(state.roomId);

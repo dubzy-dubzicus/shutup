@@ -21,7 +21,7 @@
       </a>
       <p class="eyebrow">Rec Room archive finder</p>
       <h1>Find a room. Identify the file. Download it.</h1>
-      <p class="lede">Search Rec Room rooms by name, match them to archived <code>.room</code> save files, and download directly from the Internet Archive sources.</p>
+      <p class="lede">Search Rec Room rooms by name, narrow them by creation date, match them to archived <code>.room</code> save files, and download directly from the Internet Archive sources.</p>
 
       <div class="notice" role="note" aria-label="Archive scope notice">
         <span class="notice-icon" aria-hidden="true">!</span>
@@ -34,33 +34,18 @@
           <input id="q" name="q" type="search" placeholder="Search rooms, e.g. DormRoomPVP" autocomplete="off" spellcheck="false">
           <button id="searchBtn" type="submit">Search</button>
         </div>
-        <p class="search-hint">Search uses room metadata from Recflare and resolves file downloads across the configured Rec Room CDN archive zips.</p>
+        <div class="date-row">
+          <div>
+            <label class="search-label" for="date">Created on or before <span class="muted">(optional)</span></label>
+            <input id="date" name="date" type="date">
+          </div>
+          <button id="clearDate" type="button" class="ghost-btn">Clear date</button>
+        </div>
+        <p class="search-hint">Leave the date empty to show rooms created from 2016 onward. Set a date to show matching rooms created on or before that day, newest first, and to hide saves created after it.</p>
       </form>
     </header>
 
     <main class="layout" id="layout">
-      <section class="panel build-panel" aria-labelledby="buildTitle" style="grid-column: 1 / -1;">
-        <div class="panel-head">
-          <div>
-            <p class="panel-kicker">Build Compatibility</p>
-            <h2 id="buildTitle">Rec Room build</h2>
-          </div>
-          <div id="buildMeta" class="panel-meta">Pick a build from archive.recagain.site.</div>
-        </div>
-        <div class="detail" style="padding:18px;">
-          <div class="search-row" style="gap:12px; align-items:center;">
-            <input id="buildSearch" type="search" placeholder="Search builds by date, name, or build ID" autocomplete="off" spellcheck="false">
-            <button id="buildRefresh" type="button" class="ghost-btn">Refresh</button>
-          </div>
-          <div class="search-row" style="margin-top:12px; gap:12px; align-items:center;">
-            <select id="buildSelect" style="flex:1; padding:14px 16px; border-radius:14px; border:1px solid var(--line-strong); background:rgba(10,9,8,.55); color:var(--text);"></select>
-            <a id="buildLink" class="download-btn secondary unavailable" href="#" target="_blank" rel="noopener noreferrer">Open build page</a>
-          </div>
-          <p class="search-hint" id="buildHint">Choose a build, then select a room/save to see if that save can be imported without obvious version errors. Heuristic: save created on/before build date.</p>
-          <div id="buildCompat" class="empty-state" style="margin-top:14px; padding:20px;"><p>Select a room and save to check build compatibility and popular compatible rooms.</p></div>
-        </div>
-      </section>
-
       <section class="panel results-panel" aria-labelledby="resultsTitle">
         <div class="panel-head">
           <div>

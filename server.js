@@ -7,9 +7,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT || 2026);
 const RECFLARE_BASE = "https://lookup.recflare.dev";
-const RECAGAIN_DATA_URL = "https://archive.recagain.site/__data.json";
-const RECAGAIN_BASE = "https://archive.recagain.site";
 const RR_NETWORK_BASE = "https://recroom.network";
+const MIN_ROOM_DATE = "2016-01-01";
 
 const ARCHIVES = [
   "https://ia800904.us.archive.org/view_archive.php?archive=/13/items/recroom-cdn-room-files-1788915092376000/recroom-cdn-room-files-1788915092376000.zip",
@@ -49,9 +48,6 @@ const locationCache = new Map(); // key -> { item, zip, viewUrl, downloadUrl } |
 const CACHE_TTL_MS = 1000 * 60 * 30;
 const cacheTimes = new Map();
 
-let buildsCache = { at: 0, builds: [] };
-const BUILDS_CACHE_TTL_MS = 1000 * 60 * 30;
-
 const roomImagesCache = new Map(); // name -> { at, data }
 const ROOM_IMAGES_CACHE_TTL_MS = 1000 * 60 * 30;
 
@@ -82,6 +78,68 @@ async function proxyJson(targetUrl, res) {
     res.end(body);
   } catch (err) {
     json(res, 502, { error: `Upstream request failed: ${err.message}` });
+  }
+}
+
+function roomDateMs(value) {
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? t : null;
+}
+
+function getDateRange(dateParam) {
+  const raw = String(dateParam || "").trim();
+  const min = Date.parse(MIN_ROOM_DATE);
+  if (!raw) return { min, max: Infinity, before: null };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { error: "date must be YYYY-MM-DD" };
+  const max = Date.parse(`${raw}T23:59:59.999Z`);
+  if (!Number.isFinite(max)) return { error: "Invalid date" };
+  return { min, max, before: raw };
+}
+
+async function handleSearch(reqUrl, res) {
+  const by = reqUrl.searchParams.get("by") || "name";
+  const q = reqUrl.searchParams.get("q") || "";
+  if (!q) return json(res, 400, { error: "Missing q parameter" });
+
+  const range = getDateRange(reqUrl.searchParams.get("date"));
+  if (range.error) return json(res, 400, { error: range.error });
+
+  try {
+    const upstream = `${RECFLARE_BASE}/api/search?by=${encodeURIComponent(by)}&q=${encodeURIComponent(q)}`;
+    const r = await fetch(upstream, { headers: { accept: "application/json" } });
+    const body = await r.text();
+    if (!r.ok) {
+      res.writeHead(r.status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+      });
+      return res.end(body);
+    }
+
+    let data;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return json(res, 502, { error: "Invalid response from Recflare" });
+    }
+
+    const rawResults = Array.isArray(data.results) ? data.results : [];
+    const results = rawResults
+      .filter((room) => {
+        const created = roomDateMs(room?.created_at);
+        return created !== null && created >= range.min && created <= range.max;
+      })
+      .sort((a, b) => roomDateMs(b.created_at) - roomDateMs(a.created_at));
+
+    return json(res, 200, {
+      ...data,
+      results,
+      count: results.length,
+      filter: { from: MIN_ROOM_DATE, before: range.before },
+    });
+  } catch (err) {
+    return json(res, 502, { error: `Upstream request failed: ${err.message}` });
   }
 }
 
@@ -147,84 +205,6 @@ async function handleDownload(reqUrl, res) {
   if (!loc.found) return text(res, 404, `File not found in configured archives: ${key}`);
   res.writeHead(302, { Location: loc.downloadUrl, "Cache-Control": "no-store" });
   res.end();
-}
-
-async function getRecAgainBuilds() {
-  const now = Date.now();
-  if (buildsCache.builds.length && now - buildsCache.at < BUILDS_CACHE_TTL_MS) return buildsCache.builds;
-  const r = await fetch(RECAGAIN_DATA_URL, { headers: { accept: "application/json" } });
-  if (!r.ok) throw new Error(`RecAgain data request failed: ${r.status}`);
-  const j = await r.json();
-  const d = j?.nodes?.[1]?.data;
-  if (!Array.isArray(d) || !Array.isArray(d[5])) throw new Error("Unexpected RecAgain data format");
-  const builds = d[5].map((ref) => {
-    const o = d[ref];
-    return {
-      manifestId: String(d[o[1]]),
-      buildId: d[o[2]] ?? null,
-      buildDate: d[o[3]],
-      updateName: d[o[4]] || "",
-      status: d[o[7]] || "unknown",
-    };
-  }).filter((b) => b.status === "ready" && b.buildDate);
-  buildsCache = { at: now, builds };
-  return builds;
-}
-
-function parseRecAgainDate(value) {
-  if (!value) return NaN;
-  // RecAgain uses YYYY-MM-DDTHH-MM-SSZ; convert to ISO for Date.parse.
-  const iso = String(value).replace(/T(\d{2})-(\d{2})-(\d{2})Z$/, "T$1:$2:$3Z");
-  return Date.parse(iso);
-}
-
-function buildCompatibility(buildDate, saveCreatedAt) {
-  const buildTime = parseRecAgainDate(buildDate);
-  const saveTime = Date.parse(saveCreatedAt);
-  if (!Number.isFinite(buildTime) || !Number.isFinite(saveTime)) return { compatible: false, reason: "unknown_date" };
-  // Heuristic: a save can generally be imported into builds released at or after the save was created.
-  // This avoids obvious future-save incompatibility; exact engine compatibility can still vary.
-  const compatible = buildTime >= saveTime;
-  return {
-    compatible,
-    reason: compatible ? "build_released_after_save" : "build_released_before_save",
-  };
-}
-
-async function handleBuildCompatibility(reqUrl, res) {
-  const saveCreatedAt = reqUrl.searchParams.get("saveCreatedAt") || "";
-  const limit = Math.min(Math.max(Number(reqUrl.searchParams.get("limit") || 60), 1), 200);
-  if (!saveCreatedAt) return json(res, 400, { error: "Missing saveCreatedAt" });
-  try {
-    const builds = await getRecAgainBuilds();
-    const candidates = builds
-      .map((b) => ({ ...b, ...buildCompatibility(b.buildDate, saveCreatedAt) }))
-      .filter((b) => b.compatible)
-      .sort((a, b) => parseRecAgainDate(b.buildDate) - parseRecAgainDate(a.buildDate))
-      .slice(0, limit)
-      .map((b) => ({
-        ...b,
-        pageUrl: `${RECAGAIN_BASE}/${b.buildDate}/`,
-      }));
-    json(res, 200, { saveCreatedAt, count: candidates.length, builds: candidates });
-  } catch (err) {
-    json(res, 502, { error: err.message || "Failed to load build data" });
-  }
-}
-
-async function handleBuilds(reqUrl, res) {
-  const q = (reqUrl.searchParams.get("q") || "").trim().toLowerCase();
-  const limit = Math.min(Math.max(Number(reqUrl.searchParams.get("limit") || 600), 1), 1000);
-  try {
-    const builds = await getRecAgainBuilds();
-    const filtered = (q ? builds.filter((b) => b.buildDate.toLowerCase().includes(q) || b.updateName.toLowerCase().includes(q) || String(b.buildId || '').includes(q)) : builds)
-      .sort((a, b) => parseRecAgainDate(b.buildDate) - parseRecAgainDate(a.buildDate))
-      .slice(0, limit)
-      .map((b) => ({ ...b, pageUrl: `${RECAGAIN_BASE}/${b.buildDate}/` }));
-    json(res, 200, { count: filtered.length, builds: filtered });
-  } catch (err) {
-    json(res, 502, { error: err.message || "Failed to load builds" });
-  }
 }
 
 function extractRecNetImages(html) {
@@ -312,59 +292,6 @@ async function handleRoomImageProxy(reqUrl, res) {
   }
 }
 
-async function handlePopularCompatible(reqUrl, res) {
-  const saveCreatedAt = reqUrl.searchParams.get("saveCreatedAt") || "";
-  const q = (reqUrl.searchParams.get("q") || "").trim();
-  const limit = Math.min(Math.max(Number(reqUrl.searchParams.get("limit") || 12), 1), 25);
-  if (!saveCreatedAt) return json(res, 400, { error: "Missing saveCreatedAt" });
-  if (!q) return json(res, 400, { error: "Missing q" });
-  try {
-    const searchUrl = `${RECFLARE_BASE}/api/search?by=name&q=${encodeURIComponent(q)}`;
-    const sr = await fetch(searchUrl, { headers: { accept: "application/json" } });
-    const searchData = await sr.json().catch(() => ({}));
-    if (!sr.ok) return json(res, sr.status, searchData);
-    const rooms = (searchData.results || []).slice(0, 12);
-    const detailed = await Promise.all(rooms.map(async (room) => {
-      try {
-        const rr = await fetch(`${RECFLARE_BASE}/api/rooms/${encodeURIComponent(room.id)}`, { headers: { accept: "application/json" } });
-        const rd = await rr.json().catch(() => null);
-        if (!rr.ok || !rd) return null;
-        const saves = Array.isArray(rd.saves) ? rd.saves : [];
-        const subrooms = Array.isArray(rd.subrooms) ? rd.subrooms : [];
-        const currentIds = new Set(subrooms.map((s) => String(s.current_save_id)).filter(Boolean));
-        const candidates = saves
-          .filter((s) => s?.data_blob_key && s?.created_at)
-          .map((s) => ({ ...s, isCurrent: currentIds.has(String(s.id)) }))
-          .filter((s) => Date.parse(s.created_at) <= Date.parse(saveCreatedAt))
-          .sort((a, b) => (Number(b.isCurrent) - Number(a.isCurrent)) || (Date.parse(b.created_at) - Date.parse(a.created_at)));
-        const best = candidates[0];
-        if (!best) return null;
-        return {
-          id: room.id,
-          name: room.name,
-          image_filename: room.image_filename,
-          stats: room.stats || {},
-          selectedSave: {
-            id: best.id,
-            created_at: best.created_at,
-            data_blob_key: best.data_blob_key,
-            subroom_id: best.subroom_id,
-            isCurrent: !!best.isCurrent,
-          },
-        };
-      } catch {
-        return null;
-      }
-    }));
-    const filtered = detailed.filter(Boolean)
-      .sort((a, b) => Number(b.stats?.VisitCount || 0) - Number(a.stats?.VisitCount || 0))
-      .slice(0, limit);
-    json(res, 200, { saveCreatedAt, q, count: filtered.length, rooms: filtered });
-  } catch (err) {
-    json(res, 502, { error: err.message || "Failed to find compatible rooms" });
-  }
-}
-
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -407,12 +334,7 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    if (pathname === "/api/search") {
-      const by = reqUrl.searchParams.get("by") || "name";
-      const q = reqUrl.searchParams.get("q") || "";
-      if (!q) return json(res, 400, { error: "Missing q parameter" });
-      return proxyJson(`${RECFLARE_BASE}/api/search?by=${encodeURIComponent(by)}&q=${encodeURIComponent(q)}`, res);
-    }
+    if (pathname === "/api/search") return handleSearch(reqUrl, res);
 
     if (pathname.startsWith("/api/rooms/")) {
       const id = pathname.split("/").pop();
@@ -422,9 +344,6 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/locate") return handleLocate(reqUrl, res);
     if (pathname === "/api/archives") return json(res, 200, { archives: ARCHIVE_ITEMS.map(a => ({ item: a.item, zip: a.zip, viewUrl: a.viewUrl })) });
-    if (pathname === "/api/builds") return handleBuilds(reqUrl, res);
-    if (pathname === "/api/builds/compatible") return handleBuildCompatibility(reqUrl, res);
-    if (pathname === "/api/rooms/compatible-popular") return handlePopularCompatible(reqUrl, res);
     if (pathname === "/api/room-images") return handleRoomImages(reqUrl, res);
     if (pathname === "/api/room-image-proxy") return handleRoomImageProxy(reqUrl, res);
     if (pathname === "/download") return handleDownload(reqUrl, res);

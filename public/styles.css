@@ -184,6 +184,16 @@ select { font: inherit; color-scheme: dark; }
 .search button:disabled, .download-btn:disabled { opacity: 0.55; cursor: progress; }
 .search-hint { margin: 12px 2px 0; color: var(--dim); font-size: 0.88rem; }
 
+.date-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  margin-top: 16px;
+}
+.date-row > div { flex: 0 0 260px; }
+.date-row .search-label { margin-bottom: 8px; }
+.date-row .ghost-btn { flex: 0 0 auto; }
+
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
@@ -396,6 +406,8 @@ select { font: inherit; color-scheme: dark; }
   .page { width: min(100vw - 20px, 1400px); padding-top: 18px; }
   .search-row { flex-direction: column; }
   .search button { width: 100%; }
+  .date-row { flex-direction: column; align-items: stretch; }
+  .date-row > div, .date-row .ghost-btn { flex: 1 1 auto; width: 100%; }
   .result-card { grid-template-columns: 88px minmax(0,1fr); }
   .result-thumb { width: 88px; height: 88px; }
   .room-hero { grid-template-columns: 1fr; }
