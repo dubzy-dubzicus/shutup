@@ -1,4 +1,4 @@
-﻿# recroom-room-data-lookup
+# recroom-room-data-lookup
 
 A web app for looking up Rec Room rooms by name, identifying their archived `.room` data files, and downloading them from configured Internet Archive sources.
 

@@ -1,4 +1,4 @@
-﻿import { Buffer } from "node:buffer";
+import { Buffer } from "node:buffer";
 
 const RECFLARE_BASE = "https://lookup.recflare.dev";
 const RR_NETWORK_BASE = "https://recroom.network";

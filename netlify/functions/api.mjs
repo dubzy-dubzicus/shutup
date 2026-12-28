@@ -1,4 +1,4 @@
-﻿import { handleApi } from "./_shared.mjs";
+import { handleApi } from "./_shared.mjs";
 
 export default async (request, context) => {
   try {
