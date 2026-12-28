@@ -1,4 +1,4 @@
-# recroom-room-data-lookup
+﻿# recroom-room-data-lookup
 
 A web app for looking up Rec Room rooms by name, identifying their archived `.room` data files, and downloading them from configured Internet Archive sources.
 
@@ -10,12 +10,12 @@ A web app for looking up Rec Room rooms by name, identifying their archived `.ro
 
 ## Features
 
-- **Room name search** – search Rec Room rooms by name and view matching results, newest first.
-- **Creation-date finder** – optionally pick a date to show only rooms created on or before that day. With no date, results are limited to rooms created from 2016 onward. The same cutoff hides room saves created after the selected date.
-- **Room identification** – inspect room metadata, subrooms, and save records.
-- **Archive file identification** — resolve each save `data_blob_key` to the Internet Archive zip that contains the `.room` file.
-- **Instant download** — download the identified `.room` file directly through the site’s download endpoint, which redirects to the Internet Archive file URL.
-- **Archive transparency** — shows the matched archive listing and direct download URL for each located file.
+- **Room name search** â€“ search Rec Room rooms by name and view matching results, newest first.
+- **Creation-date finder** â€“ optionally pick a date to show only rooms created on or before that day. With no date, results are limited to rooms created from 2016 onward. The same cutoff hides room saves created after the selected date.
+- **Room identification** â€“ inspect room metadata, subrooms, and save records.
+- **Archive file identification** â€” resolve each save `data_blob_key` to the Internet Archive zip that contains the `.room` file.
+- **Instant download** â€” download the identified `.room` file directly through the siteâ€™s download endpoint, which redirects to the Internet Archive file URL.
+- **Archive transparency** â€” shows the matched archive listing and direct download URL for each located file.
 
 ## How it works
 
@@ -91,14 +91,18 @@ $env:PORT=3000; npm start
 ```text
 .
 ├── package.json
-├── server.js
+├── server.js                 # Local Node server (serves public/ + API)
+├── netlify.toml              # Netlify build/publish/functions config
+├── netlify/
+│   └── functions/
+│       ├── api.mjs           # Netlify Function entry (routes /api/* and /download)
+│       └── _shared.mjs       # Shared API handler logic
 ├── README.md
 └── public/
     ├── index.html
     ├── styles.css
     └── app.js
 ```
-
 ## API endpoints
 
 | Endpoint | Description |
@@ -113,20 +117,30 @@ $env:PORT=3000; npm start
 
 ## Deployment
 
-This app runs as a Node web service (it serves static files and provides API endpoints). Deploy it to a Node-compatible host such as:
+### Netlify
 
-- **Render** (easy default)
-- **Railway**
-- **Fly.io**
+This project is configured for Netlify (static `public/` + Netlify Functions for the API).
 
-Typical settings:
+- **Build command:** *(none)*
+- **Publish directory:** `public`
+- **Functions directory:** `netlify/functions` (configured in `netlify.toml`)
+
+Deploy by connecting the repo in Netlify, or with the Netlify CLI:
+
+```bash
+npm install -g netlify-cli
+netlify dev      # local dev (serves public/ + functions)
+netlify deploy   # draft deploy
+netlify deploy --prod
+```
+
+### Node host (Render / Railway / Fly.io)
+
+The app also runs as a standalone Node web service:
 
 - **Install command:** `npm install`
 - **Start command:** `npm start`
-- **Port:** provided by host via `PORT` env var
-
-Static-only hosts like plain Netlify/Vercel static deployments are not ideal without refactoring the server into serverless functions.
-
+- **Port:** provided by host via `PORT` env var (defaults to `2026`)
 ## Credits / data sources
 
 - Room metadata/search: [Recflare Room Lookup](https://lookup.recflare.dev)
@@ -135,3 +149,4 @@ Static-only hosts like plain Netlify/Vercel static deployments are not ideal wit
 ## Disclaimer
 
 This project is an independent lookup tool for archived room data. It is not affiliated with Rec Room Inc. Availability of files depends on the configured archive sources and upstream services.
+
